@@ -9,6 +9,10 @@ import dialogueOption
 import equipItem
 import interfaceOption
 import itemOption
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
+import io.mockk.verify
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -17,6 +21,7 @@ import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
 import playerOption
 import world.gregs.voidps.engine.client.ui.open
+import world.gregs.voidps.engine.client.variable.PlayerVariables
 import world.gregs.voidps.engine.entity.Despawn
 import world.gregs.voidps.engine.entity.Spawn
 import world.gregs.voidps.engine.entity.character.player.Player
@@ -31,7 +36,9 @@ import world.gregs.voidps.engine.inv.inventory
 import world.gregs.voidps.engine.inv.remove
 import world.gregs.voidps.engine.timer.epochSeconds
 import world.gregs.voidps.engine.timer.setCurrentTime
+import world.gregs.voidps.network.client.Client
 import world.gregs.voidps.network.client.instruction.EnterInt
+import world.gregs.voidps.network.login.protocol.encode.sendVarp
 import world.gregs.voidps.type.Tile
 import kotlin.test.assertFalse
 
@@ -174,7 +181,7 @@ internal class LendTest : WorldTest() {
     }
 
     @Test
-    fun `Lent items can be force collected before logout`() {
+    fun `Demanding an until logout loan makes it available before collecting`() {
         val (lender, borrower) = setupTradeWithLend()
         val item = Item("abyssal_whip")
         lender.interfaceOption("trade_side", "offer", "Lend", item = item, slot = 0)
@@ -182,12 +189,62 @@ internal class LendTest : WorldTest() {
         borrower.experience.set(Skill.Attack, Level.experience(75))
         borrower.equipItem("abyssal_whip_lent")
         assertTrue(borrower.equipment.contains("abyssal_whip_lent"))
+        assertTrue(lender.contains("lent_item_id"))
 
         lender.open("returned_items")
-        lender.interfaceOption("returned_items", "item", "Reclaim", item = item) // Demand
+        val client = mockk<Client>(relaxed = true)
+        val variables = lender.variables as PlayerVariables
+        variables.client = client
+        mockkStatic("world.gregs.voidps.network.login.protocol.encode.VarpEncoderKt")
+        try {
+            lender.interfaceOption("returned_items", "item", "Reclaim", item = item) // Demand
+            // The client receives the Available state while the original stays in the box.
+            verify(exactly = 1) { client.sendVarp(1267, -1) }
+            verify(exactly = 1) { client.sendVarp(1269, 0) }
+        } finally {
+            variables.client = null
+            unmockkStatic("world.gregs.voidps.network.login.protocol.encode.VarpEncoderKt")
+        }
 
-        assertTrue(lender.inventory.contains("abyssal_whip"))
+        assertEquals(item, lender.loanReturnedItems[0])
+        assertFalse(lender.inventory.contains("abyssal_whip"))
+        assertFalse(lender.contains("lent_item_id"))
+        assertFalse(lender.contains("lent_item_amount"))
+        assertFalse(lender.contains("lent_to"))
+        assertFalse(lender.softTimers.contains("loan_message"))
         assertFalse(borrower.equipment.contains("abyssal_whip_lent"))
+        assertFalse(borrower.contains("borrowed_item"))
+
+        lender.interfaceOption("returned_items", "item", "Reclaim", item = item)
+        assertEquals(1, lender.inventory.count("abyssal_whip"))
+        assertTrue(lender.loanReturnedItems.isEmpty())
+        lender.interfaceOption("returned_items", "item", "Reclaim", item = item)
+        assertEquals(1, lender.inventory.count("abyssal_whip"))
+    }
+
+    @Test
+    fun `Demand succeeds with a full inventory without collecting the original`() {
+        val (lender, borrower) = setupTradeWithLend()
+        val item = Item("abyssal_whip")
+        lender.interfaceOption("trade_side", "offer", "Lend", item = item, slot = 0)
+        acceptTrade(lender, borrower)
+        assertTrue(lender.inventory.add("lobster", 28))
+        assertTrue(lender.inventory.isFull())
+
+        lender.open("returned_items")
+        lender.interfaceOption("returned_items", "item", "Reclaim", item = item)
+        assertFalse(lender.contains("lent_item_id"))
+        assertFalse(borrower.inventory.contains("abyssal_whip_lent"))
+        assertEquals(item, lender.loanReturnedItems[0])
+        assertFalse(lender.inventory.contains("abyssal_whip"))
+
+        lender.interfaceOption("returned_items", "item", "Reclaim", item = item)
+        assertEquals(item, lender.loanReturnedItems[0])
+        assertFalse(lender.inventory.contains("abyssal_whip"))
+        lender.inventory.remove("lobster")
+        lender.interfaceOption("returned_items", "item", "Reclaim", item = item)
+        assertEquals(1, lender.inventory.count("abyssal_whip"))
+        assertTrue(lender.loanReturnedItems.isEmpty())
     }
 
     @Test

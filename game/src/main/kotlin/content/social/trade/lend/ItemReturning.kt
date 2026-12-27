@@ -2,7 +2,6 @@ package content.social.trade.lend
 
 import com.github.michaelbull.logging.InlineLogger
 import content.social.trade.lend.Loan.getExpiry
-import content.social.trade.lend.Loan.returnLoan
 import content.social.trade.loanReturnedItems
 import world.gregs.voidps.engine.Script
 import world.gregs.voidps.engine.client.message
@@ -49,9 +48,8 @@ class ItemReturning : Script {
                 return@interfaceOption
             }
 
-            returnLoan(borrower)
-            returnItem(this)
-            message("Your item has been returned.")
+            // Demand ends the loan; the original remains in the box until explicitly reclaimed.
+            Loan.endLoan(this)
         }
     }
 

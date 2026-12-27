@@ -139,7 +139,16 @@ class PlayerDeathTest : WorldTest() {
         tick(100)
         if (storage == "equipment") assertTrue(borrower.inventory.contains(copy))
         if (storage == "bank") assertTrue(borrower.bank.contains(copy))
+        val activeLoan = lender.contains("lent_item_id")
         reclaim(lender)
+        if (activeLoan) {
+            // Demand returns an active loan to the collection box, not the inventory.
+            assertEquals(Item(original), lender.loanReturnedItems[0])
+            assertEquals(0, lender.inventory.count(original))
+            assertFalse(lender.contains("lent_item_id"))
+            assertFalse(borrower.contains("borrowed_item"))
+            reclaim(lender)
+        }
         assertEquals(1, lender.inventory.count(original))
         assertFalse(borrower.contains("borrowed_item"))
         assertTrue(listOf(borrower.inventory, borrower.equipment, borrower.bank, borrower.beastOfBurden).none { it.contains(copy) })
