@@ -1,13 +1,12 @@
 package content.social.trade.lend
 
+import content.social.trade.lend.Loan.endLoan
 import content.social.trade.lend.Loan.returnLoan
 import content.social.trade.loanReturnedItems
 import world.gregs.voidps.engine.Script
 import world.gregs.voidps.engine.client.message
 import world.gregs.voidps.engine.client.variable.remaining
-import world.gregs.voidps.engine.client.variable.stop
 import world.gregs.voidps.engine.entity.character.player.Player
-import world.gregs.voidps.engine.entity.character.player.Players
 import world.gregs.voidps.engine.timer.*
 import java.util.concurrent.TimeUnit
 
@@ -29,18 +28,17 @@ class ItemLending : Script {
             checkLoanUntilLogout(this)
         }
 
-        timerStart("borrow_message") { TimeUnit.MINUTES.toTicks(1) }
-
-        timerStart("loan_message") {
-            val remaining = remaining("lend_timeout", epochSeconds())
-            if (remaining == -1) 0 else TimeUnit.SECONDS.toTicks(remaining)
-        }
+        timerStart("borrow_message") { nextCheck(this, "borrow_timeout") }
+        timerStart("loan_message") { nextCheck(this, "lend_timeout") }
 
         timerTick("borrow_message", ::checkExpiry)
+        timerTick("loan_message") {
+            if (contains("lend_timeout") && remaining("lend_timeout", epochSeconds()) <= 0) Timer.CANCEL else nextCheck(this, "lend_timeout")
+        }
 
         timerStop("loan_message") { logout ->
             if (!logout) {
-                stopLending(this)
+                endLoan(this)
             }
         }
 
@@ -51,7 +49,15 @@ class ItemLending : Script {
         }
     }
 
+    private fun nextCheck(player: Player, key: String): Int {
+        val expiry: Int = player[key] ?: return TimeUnit.MINUTES.toTicks(1)
+        return TimeUnit.SECONDS.toTicks((expiry - epochSeconds()).coerceIn(1, 60))
+    }
+
     fun checkExpiry(player: Player): Int {
+        if (!player.contains("borrow_timeout")) {
+            return Timer.CONTINUE
+        }
         val remaining = player.remaining("borrow_timeout", epochSeconds())
         if (remaining <= 0) {
             player.message("Your loan has expired; the item you borrowed will now be returned to its owner.")
@@ -59,7 +65,7 @@ class ItemLending : Script {
         } else if (remaining == 60) {
             player.message("The item you borrowed will be returned to its owner in a minute.")
         }
-        return Timer.CONTINUE
+        return nextCheck(player, "borrow_timeout")
     }
 
     fun checkBorrowComplete(player: Player) {
@@ -81,8 +87,10 @@ class ItemLending : Script {
         }
         val remaining = player.remaining("lend_timeout", epochSeconds())
         if (remaining <= 0) {
-            stopLending(player)
+            endLoan(player)
         } else {
+            player["lent_item_id"] = player.loanReturnedItems[0].def.id
+            player["lent_item_amount"] = player.loanReturnedItems[0].amount
             player.softTimers.start("loan_message", true)
         }
     }
@@ -95,20 +103,7 @@ class ItemLending : Script {
 
     fun checkLoanUntilLogout(player: Player) {
         if (!player.contains("lend_timeout") && player.loanReturnedItems.isFull() && player.contains("lent_to")) {
-            val name: String? = player["lent_to"]
-            player.stop("lend_timeout")
-            player.softTimers.stop("loan_message")
-            val borrower = Players.find(name ?: return) ?: return
-            borrower.stop("borrow_timeout")
-            borrower.softTimers.stop("borrow_message")
-            borrower.message("The item you borrowed has been returned to its owner.")
+            endLoan(player)
         }
-    }
-
-    fun stopLending(player: Player) {
-        player.message("The item you lent has been returned to your collection box.")
-        player.clear("lent_to")
-        player.clear("lent_item_id")
-        player.clear("lent_item_amount")
     }
 }

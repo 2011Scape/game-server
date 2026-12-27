@@ -20,6 +20,7 @@ import content.quest.instanceLogout
 import content.skill.prayer.getActivePrayerVarKey
 import content.skill.prayer.praying
 import content.skill.summoning.dismissFamiliar
+import content.social.trade.lend.Loan
 import world.gregs.voidps.engine.Script
 import world.gregs.voidps.engine.client.clearHinted
 import world.gregs.voidps.engine.client.message
@@ -58,6 +59,8 @@ class PlayerDeath : Script {
                 return@levelChanged
             }
             dead = true
+            // Timer cleanup clears the skull and active prayer book before loot is dropped.
+            val protectedCount = ItemsKeptOnDeath.protectedCount(this)
             val onDeath = Death.killed(this@levelChanged)
             strongQueue("death") {
                 steps.clear()
@@ -83,6 +86,10 @@ class PlayerDeath : Script {
                 attackers.clear()
                 damageDealers.clear()
                 jingle("death")
+                val borrowed: String? = get("borrowed_item")
+                if (borrowed != null && beastOfBurden.contains(borrowed)) {
+                    Loan.returnLoan(this)
+                }
                 timers.stopAll()
                 softTimers.stopAll()
                 clear(getActivePrayerVarKey())
@@ -91,7 +98,13 @@ class PlayerDeath : Script {
                     // Instance exit tile only applies while actually inside one; a leftover
                     // value would send the grave and every dropped item to that old tile.
                     val tile = if (instance() != null) instanceLogout() ?: tile else tile
-                    dropItems(this, killer, tile)
+                    dropItems(this, killer, tile, protectedCount)
+                }
+                if (contains("borrowed_item")) {
+                    softTimers.start("borrow_message", true)
+                }
+                if (contains("lend_timeout")) {
+                    softTimers.start("loan_message", true)
                 }
                 levels.clear()
                 runEnergy = MAX_RUN_ENERGY
@@ -106,7 +119,7 @@ class PlayerDeath : Script {
         }
     }
 
-    fun dropItems(player: Player, killer: Character?, tile: Tile) {
+    fun dropItems(player: Player, killer: Character?, tile: Tile, protectedCount: Int = ItemsKeptOnDeath.protectedCount(player)) {
         if (player.isAdmin()) {
             return
         }
@@ -114,7 +127,7 @@ class PlayerDeath : Script {
             return
         }
         val items = ItemsKeptOnDeath.getAllOrdered(player)
-        val kept = ItemsKeptOnDeath.kept(player, items)
+        val kept = ItemsKeptOnDeath.kept(player, items, protectedCount)
 
         // Remove kept so they aren't dropped
         for (item in kept) {
@@ -123,12 +136,17 @@ class PlayerDeath : Script {
             }
         }
 
+        // A protected loan is already out of the drop inventories. Never drop or cash out a lost copy.
+        val borrowed: String? = player["borrowed_item"]
+        if (borrowed != null && (player.inventory.contains(borrowed) || player.equipment.contains(borrowed))) {
+            Loan.returnLoan(player)
+        }
+
         // Only the shields being dropped lose their charges, a protected one stays charged
         DragonfireShield.releaseCharges(player)
 
-        // inFullPvp covers wilderness + the Clan Wars FFA dangerous arena: no grave, drops go to the killer.
+        // Only a player kill in full PvP bypasses the grave and assigns loot to the killer.
         val pvpDrop = player.inFullPvp
-        // Spawn grave
         val time = when {
             pvpDrop && killer is Player -> 0
             tile in Areas["corporeal_beasts_lair"] -> TimeUnit.SECONDS.toTicks(210)
@@ -145,13 +163,17 @@ class PlayerDeath : Script {
         // Return kept items
         for (item in kept) {
             AuditLog.event(player, "kept", item)
-            player.inventory.add(item.id, item.amount)
+            if (item.rawValue() != item.amount) {
+                player.inventory.transaction { set(player.inventory.freeIndex(), item) }
+            } else {
+                player.inventory.add(item.id, item.amount)
+            }
         }
     }
 
     fun drop(player: Player, inventory: Inventory, tile: Tile, inWilderness: Boolean, killer: Character?, time: Int) {
         for (item in inventory.items) {
-            if (item.isEmpty()) {
+            if (item.isEmpty() || item.def.lent) {
                 continue
             }
             drop(player, item, tile, inWilderness, killer, time)
